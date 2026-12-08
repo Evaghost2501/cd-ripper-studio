@@ -72,6 +72,7 @@ class TagEditorTab(QWidget):
         self.setAcceptDrops(True)
         self._loading = False
         root = QVBoxLayout(self)
+        root.setContentsMargins(px(12), px(4), px(12), px(12))   # same edges as the rip tab
 
         # ---- top row -----------------------------------------------------------------
         top = QHBoxLayout()
@@ -100,6 +101,7 @@ class TagEditorTab(QWidget):
         # ---- left: cover + album card (same layout as the rip tab) ----------------
         left = QWidget()
         ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, px(10), 0)         # same edges as the rip tab
         self.left_scroll = QScrollArea()
         self.left_scroll.setWidget(left)
         self.left_scroll.setWidgetResizable(True)
@@ -243,8 +245,11 @@ class TagEditorTab(QWidget):
         return super().eventFilter(obj, ev)
 
     def _fit_cover(self):
-        sc = self.left_scroll
-        m = sc.widget().layout().contentsMargins()
+        try:
+            sc = self.left_scroll
+            m = sc.widget().layout().contentsMargins()
+        except RuntimeError:                   # window already closed
+            return
         bar = sc.verticalScrollBar().sizeHint().width()
         need = sc.widget().minimumSizeHint().width() + bar + 2 * sc.frameWidth()
         if sc.minimumWidth() < need:          # styled sizes are known only once shown
@@ -253,8 +258,9 @@ class TagEditorTab(QWidget):
         others = sc.widget().minimumSizeHint().height() - self.cover_lbl.minimumHeight()
         w = max(120, sc.width() - 2 * sc.frameWidth() - bar - m.left() - m.right())
         h = max(120, min(w, sc.viewport().height() - others - px(4)))
-        if abs(w - self.cover_lbl.width()) > 1 or abs(h - self.cover_lbl.height()) > 1:
-            self.cover_lbl.setFixedSize(w, h)
+        # only the height is fixed: the box keeps the same edges as the buttons and card under it
+        if abs(h - self.cover_lbl.height()) > 1 or self.cover_lbl.minimumHeight() != self.cover_lbl.maximumHeight():
+            self.cover_lbl.setFixedHeight(h)
 
     def open_folder(self):
         d = QFileDialog.getExistingDirectory(self, "음원 폴더", self.s.output_dir)

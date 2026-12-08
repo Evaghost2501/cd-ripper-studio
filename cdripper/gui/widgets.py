@@ -154,7 +154,7 @@ class CoverLabel(QLabel):
         self.setAlignment(Qt.AlignCenter)
         self._data: bytes | None = None
         self.setMinimumSize(min_side, min_side)
-        self.setMaximumSize(max_side, max_side)
+        self.setMaximumSize(16777215, max_side)       # as wide as its column
         sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         sp.setHeightForWidth(True)
         self.setSizePolicy(sp)
@@ -163,10 +163,10 @@ class CoverLabel(QLabel):
         return True
 
     def heightForWidth(self, w):
-        return max(self.minimumWidth(), min(w, self.maximumWidth()))
+        return max(self.minimumHeight(), min(w, self.maximumHeight()))
 
     def sizeHint(self):
-        return QSize(self.maximumWidth(), self.maximumWidth())
+        return QSize(self.maximumHeight(), self.maximumHeight())
 
     def set_image(self, data: bytes | None, empty_text: str = ""):
         self._data = data
@@ -187,5 +187,6 @@ class CoverLabel(QLabel):
             from PySide6.QtGui import QImage, QPixmap
             img = QImage.fromData(self._data)
             if not img.isNull():
-                self.setPixmap(QPixmap.fromImage(img).scaled(max(1, self.width() - 2), max(1, self.height() - 2),
+                inset = 2 * max(6, round(self.fontMetrics().height() * 0.4))   # stay inside the rounded frame
+                self.setPixmap(QPixmap.fromImage(img).scaled(max(1, self.width() - inset), max(1, self.height() - inset),
                                                              Qt.KeepAspectRatio, Qt.SmoothTransformation))

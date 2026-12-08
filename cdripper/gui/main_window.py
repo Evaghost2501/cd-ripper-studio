@@ -222,11 +222,16 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)          # no line under the chips
+        self.tabs.tabBar().setExpanding(False)
         self.setCentralWidget(self.tabs)
         central = QWidget()
         self._rip_page = central
         self.tabs.addTab(central, "CD 리핑")
         root = QVBoxLayout(central)
+        edge = px(12)                                  # one left/right edge for tabs, cover, cards
+        root.setContentsMargins(edge, px(4), edge, edge)
+        self.tabs.setStyleSheet(f"QTabWidget#mainTabs::tab-bar {{ left: {edge}px; }}")
         split = QSplitter()
         root.addWidget(split, 1)
 
@@ -234,6 +239,7 @@ class MainWindow(QMainWindow):
         # scrollable so the album panel can never push the bottom controls off-screen
         left = QWidget()
         ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, px(10), 0)         # cover, buttons and card share both edges
         left_scroll = QScrollArea()
         left_scroll.setWidget(left)
         left_scroll.setWidgetResizable(True)
@@ -547,8 +553,10 @@ class MainWindow(QMainWindow):
                 sc.setMaximumWidth(max(sc.maximumWidth(), need))
             w = max(120, sc.width() - 2 * sc.frameWidth() - bar - m.left() - m.right())
             h = max(120, min(w, sc.viewport().height() - others - px(4)))
-            if abs(w - lbl.width()) > 1 or abs(h - lbl.height()) > 1:
-                lbl.setFixedSize(w, h)
+            # only the height is fixed: the width follows the column, so the cover box always has
+            # the same left and right edge as the buttons and the album card under it
+            if abs(h - lbl.height()) > 1 or lbl.minimumHeight() != lbl.maximumHeight():
+                lbl.setFixedHeight(h)
         finally:
             self._fitting = False
 
