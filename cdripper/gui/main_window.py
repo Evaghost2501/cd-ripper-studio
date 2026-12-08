@@ -32,12 +32,13 @@ from .util import fit_to_screen, image_size, pixmap_from_bytes, px, run_async, u
 from . import theme
 from .widgets import CoverLabel, TitlePresetBar, apply_title_to_table
 
-COLS = [("rip", "✓"), ("number", "#"), ("title", "제목"), ("artist", "아티스트"), ("composer", "작곡"),
+PLAY, STOP = "\u25b6\ufe0e", "\u25a0\ufe0e"     # ▶ / ■ drawn as text (no emoji style)
+COLS = [("rip", "✓"), ("number", "#"), ("play", "재생"), ("title", "제목"), ("artist", "아티스트"), ("composer", "작곡"),
         ("lyricist", "작사"), ("isrc", "ISRC"), ("length", "길이"), ("status", "상태")]
 COL = {k: i for i, (k, _) in enumerate(COLS)}
 EDITABLE = {"title", "artist", "composer", "lyricist", "isrc"}
 # default column widths at the original 9 pt size (scaled with the UI size); the last column fills the rest
-DEFAULT_COL_WIDTHS = {"rip": 30, "number": 34, "title": 230, "artist": 150, "composer": 90, "lyricist": 80,
+DEFAULT_COL_WIDTHS = {"rip": 30, "number": 34, "play": 44, "title": 230, "artist": 150, "composer": 90, "lyricist": 80,
                       "isrc": 100, "length": 48}
 
 
@@ -120,6 +121,12 @@ class MainWindow(QMainWindow):
         self.rip_thread: RipThread | None = None
         self._media = None
         self._fill_empty_only = False
+        from .cd_player import CdPlayer
+        self.player = CdPlayer(self)                 # plays CD tracks; survives UI-size rebuilds
+        self.player.started.connect(lambda n: self._player_changed())
+        self.player.stopped.connect(self._player_changed)
+        self.player.progress.connect(self._player_progress)
+        self.player.failed.connect(self._player_failed)
         self._fit_timer = QTimer(self, singleShot=True, interval=0, timeout=self._fit_cover)
         self._align_timer = QTimer(self, singleShot=True, interval=0, timeout=self._align_bottom)
         from .tag_editor import TagEditorState
@@ -348,6 +355,7 @@ class MainWindow(QMainWindow):
         hh.customContextMenuRequested.connect(self._header_menu)
         self.table.itemChanged.connect(self._track_edited)
         self.table.cellDoubleClicked.connect(self._cell_dbl)
+        self.table.cellClicked.connect(self._cell_clicked)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._table_menu)
         rl.addWidget(self.table, 1)
@@ -723,6 +731,7 @@ class MainWindow(QMainWindow):
         self._media = present
 
     def eject(self):
+        self.player.stop()
         d = self.drive()
         if d and not self._busy():
             try:
@@ -735,6 +744,7 @@ class MainWindow(QMainWindow):
     def _disc_removed(self):
         """Remember what was entered for this disc, then start with an empty sheet so anything typed /
         recognised before the next CD goes in is kept for that CD."""
+        self.player.stop()
         if self.toc is None:
             return
         self._cache_save()
@@ -1072,6 +1082,15 @@ class MainWindow(QMainWindow):
                     it.setFont(theme.mono_font())
                     it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
                     it.setToolTip("더블클릭: 상세 정보 (가사, 코멘트)")
+                elif key == "play":
+                    on_cd = self.toc is not None and any(x.number == t.number for x in self.toc.audio_tracks)
+                    now = self.player.playing and self.player.track == t.number
+                    it = QTableWidgetItem((STOP if now else PLAY) if on_cd else "")
+                    it.setTextAlignment(Qt.AlignCenter)
+                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    it.setToolTip(("정지" if now else "이 트랙을 CD에서 재생") if on_cd else "")
+                    if now:
+                        it.setForeground(theme.qcolor("violet-text"))
                 elif key == "length":
                     it = QTableWidgetItem(fmt_duration(t.length) if t.length else "")
                     it.setFont(theme.mono_font())
@@ -1415,6 +1434,7 @@ class MainWindow(QMainWindow):
         self._cache_save()
         for r in range(self.table.rowCount()):
             self.table.item(r, COL["status"]).setText("대기" if self.album.tracks[r].rip else "")
+        self.player.stop()                           # the drive cannot play and rip at once
         self.rip_thread = RipThread((d, self.toc, copy.deepcopy(self.album), self.cover, copy.copy(self.s)))
         self.rip_thread.progress.connect(self._on_progress)
         self.rip_thread.track_done.connect(self._on_track_done)
@@ -1524,7 +1544,38 @@ class MainWindow(QMainWindow):
         with open(p, encoding="utf-8") as f:
             self.apply_album(AlbumMeta.from_dict(json.load(f)), replace=True)
 
+    # ================================================================ CD playback
+    def _cell_clicked(self, r, c):
+        if COLS[c][0] == "play" and r < len(self.album.tracks):
+            self.toggle_play(self.album.tracks[r].number)
+
+    def toggle_play(self, track_no: int):
+        if self.player.playing and self.player.track == track_no:
+            return self.player.stop()
+        d = self.drive()
+        if not d or self.toc is None or not any(t.number == track_no for t in self.toc.audio_tracks):
+            return
+        if self._busy():
+            return self.log("리핑 중에는 재생할 수 없습니다.")
+        self.player.play(d, self.toc, track_no)
+
+    def _player_changed(self):
+        self.refresh_tracks()
+        if not self.player.playing:
+            self.status.setText("재생 정지")
+
+    def _player_progress(self, track, sec, total):
+        def mmss(x):
+            return f"{int(x) // 60}:{int(x) % 60:02d}"
+        self.status.setText(f"재생 중 · 트랙 {track:02d}  {mmss(sec)} / {mmss(total)}")
+
+    def _player_failed(self, msg):
+        self.status.setText("재생할 수 없음")
+        self.log("재생: " + msg)
+        self.refresh_tracks()
+
     def closeEvent(self, e):
+        self.player.stop()
         if self._busy():
             if QMessageBox.question(self, "종료", "리핑 중입니다. 취소하고 종료할까요?") != QMessageBox.Yes:
                 return e.ignore()
