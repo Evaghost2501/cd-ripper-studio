@@ -127,6 +127,7 @@ class MainWindow(QMainWindow):
         self.player.stopped.connect(self._player_changed)
         self.player.progress.connect(self._player_progress)
         self.player.failed.connect(self._player_failed)
+        self.player.note.connect(lambda m: self.log("재생: " + m))
         self._fit_timer = QTimer(self, singleShot=True, interval=0, timeout=self._fit_cover)
         self._align_timer = QTimer(self, singleShot=True, interval=0, timeout=self._align_bottom)
         from .tag_editor import TagEditorState
@@ -726,7 +727,10 @@ class MainWindow(QMainWindow):
 
     def _poll_media(self):
         d = self.drive()
-        if not d or self._busy():
+        # Not while playing: the drive answers one request at a time, so this check would wait for
+        # the player's read (seconds while the disc spins up) and freeze the window, starving the
+        # audio output; a drive busy reading can also wrongly report "no disc" and stop playback.
+        if not d or self._busy() or self.player.playing:
             return
         present = d.media_present()
         if self._media is not None and present != self._media:

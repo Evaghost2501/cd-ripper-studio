@@ -35,6 +35,9 @@ class FakeSink:
     def state(self):
         from PySide6.QtMultimedia import QAudio
         return QAudio.ActiveState
+    def error(self):
+        from PySide6.QtMultimedia import QAudio
+        return QAudio.NoError
     def stop(self): self.stopped = True
     def deleteLater(self): pass
 
@@ -131,3 +134,25 @@ def test_ripping_stops_playback(win, tmp_path):
             if w.rip_btn.text() == "리핑 시작" and w.rip_btn.isEnabled():
                 break
             QTest.qWait(20)
+
+
+def test_disc_check_is_skipped_while_playing(monkeypatch, tmp_path):
+    """The 2-second "is a disc in the drive?" check must not touch the drive during playback."""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("CDRIPPER_FAKE", "1")
+    from cdripper.gui.main_window import MainWindow
+    monkeypatch.setattr(MainWindow, "lookup_disc", lambda self, manual=False: None)
+    monkeypatch.setattr(MainWindow, "load_disc", lambda self: None)
+    w = MainWindow()
+    try:
+        calls = []
+        d = w.drive()
+        monkeypatch.setattr(type(d), "media_present", lambda self: calls.append(1) or True)
+        w._poll_media()
+        assert calls == [1]
+        w.player.track = 1                       # playing
+        w._poll_media()
+        assert calls == [1]
+    finally:
+        w.player.track = 0
+        w.close()
