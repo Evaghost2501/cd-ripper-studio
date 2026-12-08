@@ -156,3 +156,106 @@ def test_disc_check_is_skipped_while_playing(monkeypatch, tmp_path):
     finally:
         w.player.track = 0
         w.close()
+
+
+# ---- starting the audio output (the real device is replaced by a scripted one) -----------------
+def _fake_audio(monkeypatch, open_errors, preferred=(48000, 2, "Float")):
+    """open_errors: error reported right after start() for each sink created, in order."""
+    from PySide6 import QtMultimedia as qm
+    made = []
+
+    class Dev:
+        def isNull(self): return False
+        def description(self): return "Fake Speakers"
+        def isFormatSupported(self, f): return True
+        def preferredFormat(self):
+            f = qm.QAudioFormat()
+            f.setSampleRate(preferred[0]); f.setChannelCount(preferred[1])
+            f.setSampleFormat(getattr(qm.QAudioFormat, preferred[2]))
+            return f
+
+    class Sink:
+        def __init__(self, dev, fmt, parent=None):
+            self.fmt, self.io, self._err = fmt, FakeIO(), open_errors[len(made)]
+            made.append(self)
+        def setBufferSize(self, n): self.buf = n
+        def setVolume(self, v): pass
+        def start(self): return self.io
+        def error(self): return self._err
+        def bytesFree(self): return self.buf
+        def processedUSecs(self): return 0
+        def state(self): return qm.QAudio.ActiveState
+        def stop(self): pass
+        def deleteLater(self): pass
+
+    monkeypatch.setattr(qm.QMediaDevices, "defaultAudioOutput", staticmethod(lambda: Dev()))
+    monkeypatch.setattr(qm, "QAudioSink", Sink)
+    return made
+
+
+def _play(p, track=1):
+    d = FakeDrive()
+    msgs = {"failed": [], "note": [], "started": []}
+    p.failed.connect(msgs["failed"].append)
+    p.note.connect(msgs["note"].append)
+    p.started.connect(msgs["started"].append)
+    p.play(d, d.read_toc(), track)
+    return d, msgs
+
+
+def test_underrun_right_after_start_is_not_a_failure(monkeypatch):
+    """Windows reports "underrun" as soon as the output is started with nothing written yet."""
+    from PySide6.QtMultimedia import QAudio
+    made = _fake_audio(monkeypatch, [QAudio.UnderrunError])
+    p = CdPlayer()
+    d, msgs = _play(p)
+    assert msgs["failed"] == [] and msgs["started"] == [1] and p.playing
+    import time
+    for _ in range(100):
+        p._feed()
+        if made[0].io.data:
+            break
+        time.sleep(0.01)
+    t = d.read_toc().track(1)
+    assert bytes(made[0].io.data[:2352]) == d.read_sectors(t.start, 1)     # CD audio, unchanged
+    assert msgs["failed"] == []
+    p.stop()
+
+
+def test_falls_back_to_the_devices_own_format(monkeypatch):
+    from PySide6.QtMultimedia import QAudio
+    made = _fake_audio(monkeypatch, [QAudio.OpenError, QAudio.NoError])
+    p = CdPlayer()
+    d, msgs = _play(p)
+    assert msgs["failed"] == [] and p.playing and len(made) == 2
+    assert "48000Hz 2ch float" in msgs["note"][0]
+    import time
+    for _ in range(200):
+        p._feed()
+        if len(made[1].io.data) > 48000 * 8:
+            break
+        time.sleep(0.01)
+    assert len(made[1].io.data) > 48000 * 8 and len(made[1].io.data) % 8 == 0
+    p.stop()
+
+
+def test_reports_device_and_reason_when_nothing_opens(monkeypatch):
+    from PySide6.QtMultimedia import QAudio
+    _fake_audio(monkeypatch, [QAudio.OpenError, QAudio.OpenError])
+    p = CdPlayer()
+    _, msgs = _play(p)
+    assert not p.playing and len(msgs["failed"]) == 1
+    assert "Fake Speakers" in msgs["failed"][0] and "OpenError" in msgs["failed"][0]
+
+
+def test_converter_keeps_length_and_level():
+    import numpy as np
+    from cdripper.gui.cd_player import Converter
+    tone = (np.sin(np.arange(44100) * 2 * np.pi * 440 / 44100) * 16000).astype("<i2")
+    pcm = np.repeat(tone[:, None], 2, axis=1).tobytes()
+    c = Converter(48000, 2, "float")
+    out = np.frombuffer(c.convert(pcm) + c.convert(pcm, last=True), "<f4").reshape(-1, 2)
+    assert abs(len(out) - 96000) < 200
+    assert 0.45 < np.abs(out).max() < 0.52
+    mono16 = np.frombuffer(Converter(44100, 1, "int16").convert(pcm), "<i2")
+    assert len(mono16) == 44100 and abs(int(np.abs(mono16).max()) - 16000) < 10
