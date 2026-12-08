@@ -59,11 +59,14 @@ def test_google_books_live():
     assert res and res[0].album and res[0].albumartist
 
 
-@pytest.mark.parametrize("name", ["Yes24", "Amazon"])
+@pytest.mark.parametrize("name", ["Yes24", "Wendybook", "Amazon"])
 def test_bookstore_pages_still_parse(name):
-    _online("https://www.yes24.com" if name == "Yes24" else "https://www.amazon.com")
+    site = {"Yes24": "https://www.yes24.com", "Wendybook": "https://www.wendybook.com",
+            "Amazon": "https://www.amazon.com"}[name]
+    query = {"Yes24": "어린 왕자", "Wendybook": "Brown Bear", "Amazon": "The Little Prince"}[name]
+    _online(site)
     try:
-        res = books.SEARCHERS[name](web.session, "어린 왕자" if name == "Yes24" else "The Little Prince")
+        res = books.SEARCHERS[name](web.session, query)
     except books.BlockedError as e:
         pytest.skip(str(e))              # robot check: not a parsing problem
     except requests.HTTPError as e:
@@ -72,3 +75,5 @@ def test_bookstore_pages_still_parse(name):
         raise
     assert res, f"{name}: page fetched but no results parsed (page layout changed?)"
     assert res[0].album
+    if name == "Wendybook":
+        assert res[0].albumartist, "Wendybook: detail page no longer gives the author (layout changed?)"

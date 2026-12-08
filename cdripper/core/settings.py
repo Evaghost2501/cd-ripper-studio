@@ -39,7 +39,7 @@ class Settings:
     save_cover_file: bool = True         # folder.jpg next to tracks
     write_m3u: bool = False              # playlist (.m3u8) in the album folder
     write_cue: bool = False              # cue sheet (.cue) in the album folder
-    settings_version: int = 2
+    settings_version: int = 3
     log_in_album_folder: bool = False    # rip log always goes to %APPDATA%\\CDRipperStudio\\logs; copy optional
     secure_mode: bool = True
     read_offset: int = 0                 # samples; see accuraterip.com/driveoffsets.htm
@@ -71,7 +71,9 @@ class Settings:
             names = {f.name for f in fields(cls)}
             if d.get("settings_version", 1) < 2:     # v2: playlist / cue sheet are off by default
                 d["write_m3u"] = d["write_cue"] = False
-                d["settings_version"] = 2
+            if d.get("settings_version", 1) < 3 and d.get("search_sources"):   # v3: new source Wendybook
+                d["search_sources"] = list(d["search_sources"]) + ["Wendybook"]
+            d["settings_version"] = cls.settings_version
             # old defaults already contained the album folder; the album-folder option does that now
             if d.get("template") == "{albumartist}/[{year} - ]{album}/{track:02}. {title}":
                 d["template"] = cls.template

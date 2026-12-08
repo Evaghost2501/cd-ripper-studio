@@ -14,7 +14,7 @@ from .. import __version__
 from ..core.metadata import AlbumMeta, TrackMeta
 from ..core.toc import Toc
 
-UA = f"CDRipperStudio/{__version__} ( https://github.com/cdripper-studio )"
+UA = f"CDRipperStudio/{__version__} ( https://github.com/Evaghost2501/cd-ripper-studio )"
 session = requests.Session()
 session.headers["User-Agent"] = UA
 _mb_lock = threading.Lock()
@@ -22,15 +22,21 @@ _mb_last = [0.0]
 
 
 def _get(url, params=None, timeout=15, mb=False):
-    if mb:  # MusicBrainz allows 1 request / second
-        with _mb_lock:
-            wait = 1.05 - (time.time() - _mb_last[0])
-            if wait > 0:
-                time.sleep(wait)
-            _mb_last[0] = time.time()
-    r = session.get(url, params=params, timeout=timeout)
-    r.raise_for_status()
-    return r.json()
+    """GET JSON. MusicBrainz: at most 1 request/second, and its '503 slow down' answers are retried
+    with a growing pause (it rate-limits busy shared networks)."""
+    for attempt in range(4 if mb else 1):
+        if mb:
+            with _mb_lock:
+                wait = 1.05 - (time.time() - _mb_last[0])
+                if wait > 0:
+                    time.sleep(wait)
+                _mb_last[0] = time.time()
+        r = session.get(url, params=params, timeout=timeout)
+        if mb and r.status_code == 503 and attempt < 3:
+            time.sleep(2 * (attempt + 1))
+            continue
+        r.raise_for_status()
+        return r.json()
 
 
 def _short(e: Exception) -> str:
@@ -156,9 +162,20 @@ def mb_release(mbid: str, toc: Toc | None = None) -> AlbumMeta:
 
 
 # ----------------------------- iTunes ----------------------------------------
+def _itunes_albums(term: str, country: str, limit: int) -> tuple[list, str]:
+    """iTunes album search; if the chosen store has nothing (e.g. the KR store lists 'IU' as
+    '아이유'), the US store is tried once. Returns (results, store actually used)."""
+    for c in dict.fromkeys([country, "US"]):
+        data = _get("https://itunes.apple.com/search",
+                    {"term": term, "entity": "album", "limit": limit, "country": c})
+        if data.get("results"):
+            return data["results"], c
+    return [], country
+
+
 def itunes_search(term: str, country: str = "KR", limit: int = 20) -> list[AlbumMeta]:
-    data = _get("https://itunes.apple.com/search",
-                {"term": term, "entity": "album", "limit": limit, "country": country})
+    results, country = _itunes_albums(term, country, limit)
+    data = {"results": results}
     out = []
     for r in data.get("results", []):
         art = r.get("artworkUrl100", "")
@@ -232,7 +249,7 @@ def complete(a: AlbumMeta, toc: Toc | None = None) -> AlbumMeta:
 
 
 CD_SOURCES = ("MusicBrainz", "iTunes", "Deezer")
-BOOK_SOURCES = ("Yes24", "Amazon", "Google Books")
+BOOK_SOURCES = ("Yes24", "Wendybook", "Amazon", "Google Books")
 
 
 def search_all(artist: str, album: str, sources=CD_SOURCES + BOOK_SOURCES, country="KR",
@@ -290,8 +307,7 @@ def cover_search(artist: str, album: str, mbid: str = "", country: str = "KR",
                 errors.append(_short(e))
 
     def itunes():
-        for r in _get("https://itunes.apple.com/search",
-                      {"term": term, "entity": "album", "limit": 12, "country": country}).get("results", []):
+        for r in _itunes_albums(term, country, 12)[0]:
             u = r.get("artworkUrl100", "")
             if u:
                 out.append(CoverCandidate("iTunes", u.replace("100x100bb", "300x300bb"),

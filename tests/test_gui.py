@@ -74,12 +74,12 @@ def test_info_entered_before_cd_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(mw.MainWindow, "lookup_disc", lambda self, manual=False: None)
     monkeypatch.setattr(mw.MainWindow, "load_disc", lambda self: None)   # start with "no CD"
     w = mw.MainWindow()
-    assert w.toc is None and not w.album.tracks
-    # 1) "webcam" result before inserting: track count comes from the text
+    assert w.toc is None and len(w.album.tracks) == 10 and not any(t.title for t in w.album.tracks)
+    # 1) titles pasted (or recognised) before inserting: they fill the empty tracks by number
     from PySide6.QtGui import QGuiApplication
     QGuiApplication.clipboard().setText("1. 이 지금\n2. 팔레트\n3. 이런 엔딩\n4. Black Out")
     w.paste_titles()
-    assert [t.title for t in w.album.tracks] == ["이 지금", "팔레트", "이런 엔딩", "Black Out"]
+    assert [t.title for t in w.album.tracks][:5] == ["이 지금", "팔레트", "이런 엔딩", "Black Out", ""]
     w.album_edits["album"].setText("Palette"); w._album_edited("album", "Palette")
     # 2) insert the CD (it has CD-Text "Test Album" / "First Song")
     d = w.drives[0]
@@ -96,7 +96,7 @@ def test_info_entered_before_cd_is_kept(tmp_path, monkeypatch):
     assert w.album.tracks[0].title == "이 지금" and w.album.tracks[0].composer == "IU"
     # 4) eject → sheet cleared for the next CD, but this disc's info is remembered
     w.eject()
-    assert w.toc is None and not w.album.tracks and not w.album.album
+    assert w.toc is None and not w.album.album and not any(t.title for t in w.album.tracks)
     w._disc_loaded((d.read_toc(), {}))
     assert w.album.album == "Palette" and w.album.tracks[1].title == "팔레트"
     w.close()
@@ -366,3 +366,44 @@ def test_album_artist_label_says_author_for_audiobooks(win):
     w.genre_btns["Audiobook"].click()
     assert w._albumartist_label.text() == "앨범 아티스트 · 작가"
     assert "작가" in w.album_edits["albumartist"].toolTip()
+
+
+def test_no_cd_shows_ten_empty_tracks_and_quick_titles_fill_them(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("CDRIPPER_FAKE", "1")
+    from cdripper.gui import main_window as mw
+    monkeypatch.setattr(mw.MainWindow, "lookup_disc", lambda self, manual=False: None)
+    monkeypatch.setattr(mw.MainWindow, "load_disc", lambda self: None)     # no CD
+    w = mw.MainWindow()
+    assert w.toc is None and w.table.rowCount() == 10
+    assert [t.number for t in w.album.tracks] == list(range(1, 11))
+    assert not any(t.rip for t in w.album.tracks)        # empty → not ticked
+    # quick titles with nothing selected fill the empty tracks from the top
+    for t in ("JYbooks' Company Song", "Story Song", "Story Reading"):
+        w.title_bar.chosen.emit(t)
+    assert [t.title for t in w.album.tracks][:4] == ["JYbooks' Company Song", "Story Song", "Story Reading", ""]
+    assert [t.rip for t in w.album.tracks][:4] == [True, True, True, False]
+    # typing directly into the table also works
+    w.table.item(3, mw.COL["title"]).setText("Echo Chant")
+    assert w.album.tracks[3].title == "Echo Chant"
+    # a selected track gets the title
+    w.table.selectRow(1); w.title_bar.chosen.emit("Kids Song")
+    assert w.album.tracks[1].title == "Kids Song"
+    # all ten filled → the next click adds track 11
+    w.table.clearSelection(); w.table.setCurrentItem(None)
+    for i in range(6):
+        w.title_bar.chosen.emit("Melody")
+    w.title_bar.chosen.emit("Extra")
+    assert len(w.album.tracks) == 11 and w.album.tracks[10].title == "Extra"
+    # insert the 4-track CD: prepared titles 1-4 are kept, the rest is reported as not on the CD
+    logs = []
+    w.log = logs.append
+    d = w.drives[0]
+    w._disc_loaded((d.read_toc(), {}))
+    assert [t.title for t in w.album.tracks] == ["JYbooks' Company Song", "Kids Song", "Story Reading", "Echo Chant"]
+    assert all(t.length for t in w.album.tracks)
+    assert any("5, 6, 7, 8, 9, 10, 11" in m for m in logs)
+    # CD out → ten empty tracks again for the next CD
+    w.eject()
+    assert w.toc is None and len(w.album.tracks) == 10 and not any(t.title for t in w.album.tracks)
+    w.close()

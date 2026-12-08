@@ -19,6 +19,8 @@ from ..core import encoders, naming, ocr
 from ..core.drive import BaseDrive, DriveError, list_drives
 from ..core.job import JobReport, RipJob, TrackReport, ar_text, output_path
 from ..core.metadata import ALBUM_FIELDS, GENRES, AlbumMeta, TrackMeta, track_values
+
+BLANK_TRACKS = 10      # no CD: this many empty tracks are shown so titles can be typed in advance
 from ..core.settings import Settings, config_dir, logs_dir
 from ..core.toc import Toc, fmt_duration
 from ..sources import web
@@ -113,7 +115,7 @@ class MainWindow(QMainWindow):
         self.s = Settings.load()
         self.drives: list[BaseDrive] = []
         self.toc: Toc | None = None
-        self.album = AlbumMeta(genre=self.s.genre)
+        self.album = self._blank_album()
         self.cover: bytes | None = None
         self.rip_thread: RipThread | None = None
         self._media = None
@@ -125,6 +127,7 @@ class MainWindow(QMainWindow):
         self._font_timer = QTimer(self, singleShot=True, interval=150,
                                   timeout=lambda: self.set_ui_size(self.ui_slider.value()))
         self._build_ui()
+        self.refresh_all()                    # show the empty tracks until a CD is read
         self.refresh_drives()
         self.poll = QTimer(self, interval=2000, timeout=self._poll_media)
         self.poll.start()
@@ -604,6 +607,22 @@ class MainWindow(QMainWindow):
 
     # ================================================================ genre / folders
     def _quick_title(self, title):
+        if self.toc is None:
+            # no CD yet: titles are prepared in advance. Selected track → that one (then the next);
+            # nothing selected → the first empty track; all filled → a new track is added.
+            # They merge into the CD by track number when it goes in.
+            rows = sorted({i.row() for i in self.table.selectedIndexes()})
+            if not rows:
+                empty = next((r for r, t in enumerate(self.album.tracks) if not t.title.strip()), None)
+                if empty is None:
+                    return self._append_track(title)
+                self.table.selectRow(empty)
+            done = apply_title_to_table(self.table, COL["title"], title)
+            if len(done) == 1 and done[-1] == len(self.album.tracks) - 1:
+                self.table.clearSelection()            # last one filled → next click adds a track
+                self.table.setCurrentItem(None)
+            self.table.setFocus()
+            return
         if not self.album.tracks:
             return
         if not self.table.selectedIndexes() and self.table.currentRow() < 0:
@@ -612,6 +631,19 @@ class MainWindow(QMainWindow):
         self.table.setFocus()
         if not rows:
             self.log("제목을 넣을 트랙을 먼저 선택하세요.")
+
+    def _append_track(self, title: str):
+        """No CD: add a track at the end with this title."""
+        n = max((t.number for t in self.album.tracks), default=0) + 1
+        t = TrackMeta(n, title=title)
+        if self.auto_fill.isChecked():
+            t.artist, t.comment = self.album.albumartist, self.album.comment
+        self.album.tracks.append(t)
+        self.refresh_tracks()
+        self.table.clearSelection()
+        self.table.setCurrentItem(None)
+        self.table.scrollToBottom()
+        self.status.setText(f"CD 없이 트랙 {n}개 — CD를 넣으면 트랙 번호대로 합쳐집니다")
 
     def _title_presets_edited(self, presets):
         self.s.title_presets = presets
@@ -708,12 +740,16 @@ class MainWindow(QMainWindow):
         self._cache_save()
         self.toc = None
         self.toc_was_empty = True
-        self.album = AlbumMeta(genre=self.s.genre)
+        self.album = self._blank_album()
         self.set_cover(None)
         self.refresh_all()
         self.disc_info.setText("디스크 없음")
         self.disc_info.setToolTip("CD를 넣기 전에 웹캠 인식·직접 입력을 해 두면 CD를 넣을 때 그대로 적용됩니다.")
         self.status.setText("디스크 없음")
+
+    def _blank_album(self) -> AlbumMeta:
+        """No CD: an empty album with BLANK_TRACKS empty tracks to type titles into."""
+        return AlbumMeta(genre=self.s.genre, tracks=[TrackMeta(i + 1) for i in range(BLANK_TRACKS)])
 
     def _has_user_data(self) -> bool:
         a = self.album
@@ -772,9 +808,11 @@ class MainWindow(QMainWindow):
             self._apply_cdtext(cdtext)
         if pending:
             p_album, p_cover = pending
-            if len(p_album.tracks) not in (0, len(audio)):
-                self.log(f"주의: 미리 입력한 트랙 수({len(p_album.tracks)})와 CD 트랙 수({len(audio)})가 다릅니다. "
-                         "번호대로 적용했습니다.")
+            filled = [t.number for t in p_album.tracks if t.title.strip()]
+            extra = [n for n in filled if n > len(audio)]
+            if extra:
+                self.log(f"주의: CD는 {len(audio)}트랙입니다. 미리 입력한 트랙 "
+                         f"{', '.join(map(str, extra))}번은 CD에 없어 빠졌습니다.")
             self.apply_album(p_album, keep_ids=True)
             if p_cover:
                 self.set_cover(p_cover)
@@ -847,7 +885,7 @@ class MainWindow(QMainWindow):
         else:
             cur.compilation = a.compilation
         by_no = {t.number: t for t in a.tracks}
-        if len(a.tracks) != len(cur.tracks) and cur.tracks and a.tracks:
+        if len(a.tracks) != len(cur.tracks) and cur.tracks and a.tracks and not keep_ids:
             self.log(f"주의: 트랙 수가 다릅니다 (CD {len(cur.tracks)} / 검색 결과 {len(a.tracks)}). 번호 순서대로 적용했습니다.")
         for i, t in enumerate(cur.tracks):
             src = by_no.get(t.number) or (a.tracks[i] if i < len(a.tracks) else None)

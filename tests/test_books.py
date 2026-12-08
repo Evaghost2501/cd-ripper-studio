@@ -1,4 +1,6 @@
 """Book sources (audiobooks). Fixtures mimic the structure of the real result pages / API."""
+import os
+
 import pytest
 
 from cdripper.sources import books, web
@@ -142,3 +144,85 @@ def test_book_author_goes_to_album_artist_author_and_tracks(tmp_path, monkeypatc
     assert w._albumartist_label.text() == "앨범 아티스트 · 작가"   # genre switched to Audiobook
     assert [t.artist for t in w.album.tracks] == ["생텍쥐페리"] * 3 + ["Guest Singer"]
     w.close()
+
+
+FIX = os.path.join(os.path.dirname(__file__), "fixtures")
+
+
+def test_parse_wendybook_search_and_detail():
+    html = open(os.path.join(FIX, "wendybook_search.html"), encoding="utf-8").read()
+    r = books.parse_wendybook_search(html)
+    assert len(r) == 3
+    a = next(x for x in r if x._goods_no == "5004")        # result order on the site changes
+    assert a.album == "Brown Bear, Brown Bear, What Do You See?" and a.source == "Wendybook"
+    assert a.barcode == "9780805047905" and a._format == "Board book" and a._goods_no == "5004"
+    assert a.cover_url == "https://img.wendybook.com/image_main/img500/5004_l.jpg"
+    assert a._book_url == "https://www.wendybook.com/book/detail/5004"
+    assert a.genre == "Audiobook" and a._is_book
+    d = books.parse_wendybook_detail(open(os.path.join(FIX, "wendybook_detail.html"), encoding="utf-8").read())
+    assert d["authors"] == ["Eric Carle", "Bill Martin Jr."]
+    assert (d["publisher"], d["date"], d["isbn"]) == ("Henry Holt & Company", "1996-09-15", "9780805047905")
+    assert d["title"] == "Brown Bear, Brown Bear, What Do You See?"
+    assert d["cover"].startswith("https://img.wendybook.com/")
+
+
+def test_wendybook_search_fills_author_from_detail():
+    search = open(os.path.join(FIX, "wendybook_search.html"), encoding="utf-8").read()
+    detail = open(os.path.join(FIX, "wendybook_detail.html"), encoding="utf-8").read()
+    asked = []
+
+    class R:
+        def __init__(self, text): self.text = text
+        def raise_for_status(self): pass
+
+    class S:
+        def get(self, url, params=None, **k):
+            asked.append((url, params))
+            return R(search if "/search/" in url else detail)
+    res = books.wendybook_search(S(), "Brown Bear", details=2)
+    assert asked[0] == ("https://www.wendybook.com/search/result", {"term": "Brown Bear"})
+    assert res[0].albumartist == "Eric Carle, Bill Martin Jr." and res[0].label == "Henry Holt & Company"
+    assert res[0].date == "1996-09-15"                     # (every detail request gets the 5004 page)
+    assert res[2].albumartist == ""                       # beyond `details`: list data only
+
+
+def test_wendybook_is_a_search_source(tmp_path, monkeypatch):
+    import json
+    assert "Wendybook" in web.BOOK_SOURCES and "Wendybook" in books.SEARCHERS
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from cdripper.core.settings import Settings, config_dir
+    with open(os.path.join(config_dir(), "settings.json"), "w") as f:   # saved before Wendybook existed
+        json.dump({"settings_version": 2, "search_sources": ["MusicBrainz", "Yes24"]}, f)
+    assert Settings.load().search_sources == ["MusicBrainz", "Yes24", "Wendybook"]
+
+
+def test_yes24_role_words_removed():
+    html = """<ul id="yesSchList">
+      <li><a class="gd_name" href="/Product/Goods/1">A</a><span class="info_auth"> 박세랑  글그림 </span></li>
+      <li><a class="gd_name" href="/Product/Goods/2">B</a><span class="info_auth"> 교집합 연구소 ,  권태형 ,  주단  글</span></li>
+      <li><a class="gd_name" href="/Product/Goods/3">C</a><span class="info_auth"> 최태성  글/ 류경은  그림</span></li>
+    </ul>"""
+    assert [a.albumartist for a in books.parse_yes24(html)] == ["박세랑", "교집합 연구소, 권태형, 주단", "최태성"]
+
+
+def test_yes24_visits_home_first_for_the_cookie():
+    calls = []
+
+    class Cookie:
+        domain = ".yes24.com"
+
+    class R:
+        url = "https://www.yes24.com/product/search?query=x"
+        text = "<ul id='yesSchList'></ul>"
+        def raise_for_status(self): pass
+
+    class S:
+        cookies = []
+        def get(self, url, params=None, headers=None, **k):
+            calls.append(url)
+            if url == "https://www.yes24.com/":
+                S.cookies = [Cookie()]
+            return R()
+    books.yes24_search(S(), "x")
+    books.yes24_search(S(), "y")
+    assert calls == ["https://www.yes24.com/", books.YES24_SEARCH, books.YES24_SEARCH]

@@ -1,4 +1,4 @@
-"""Book sources for audiobooks: Yes24 (Korea), Amazon US, Google Books.
+"""Book sources for audiobooks: Yes24 and Wendybook (Korea), Amazon US, Google Books.
 
 Yes24 and Amazon have no public search API, so their normal search result pages are read.
 That works as long as the sites keep their page layout and do not block the request
@@ -21,7 +21,7 @@ BROWSER_HEADERS = {
     "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 
-YES24_SEARCH = "https://www.yes24.com/Product/Search"
+YES24_SEARCH = "https://www.yes24.com/product/search"
 AMAZON_SEARCH = "https://www.amazon.com/s"
 GOOGLE_BOOKS = "https://www.googleapis.com/books/v1/volumes"
 
@@ -52,6 +52,10 @@ def _yes24_date(text: str) -> str:
     return "-".join([y] + [f"{int(x):02d}" for x in (mo, d) if x])
 
 
+# role words after the names, possibly several stuck together ("글그림", "저 · 역")
+_YES24_ROLE = re.compile(r"(?:\s*[·,]?\s*(?:저|글|그림|지음|원작|편저|편|엮음|역|옮김|감수|기획|사진|각색))+\s*$")
+
+
 def parse_yes24(html: str, limit: int = 20) -> list[AlbumMeta]:
     soup = BeautifulSoup(html, "html.parser")
     out = []
@@ -66,7 +70,8 @@ def parse_yes24(html: str, limit: int = 20) -> list[AlbumMeta]:
         auth = item.select_one(".info_auth")
         # "생텍쥐페리 저 / 김화영 역" → first credit only (the author), role word removed
         first_credit = _clean(auth.get_text(" ") if auth else "").split("/")[0]
-        author = re.sub(r"\s*(저|글|지음|원작|그림|편|엮음|역|옮김)\s*$", "", first_credit).strip()
+        author = _YES24_ROLE.sub("", first_credit).strip()       # "박세랑 글그림" → "박세랑"
+        author = re.sub(r"\s*,\s*", ", ", author)               # "A ,  B" → "A, B"
         pub = item.select_one(".info_pub")
         date = item.select_one(".info_date")
         img = item.select_one("img")
@@ -81,9 +86,15 @@ def parse_yes24(html: str, limit: int = 20) -> list[AlbumMeta]:
 
 
 def yes24_search(session, query: str, limit: int = 20) -> list[AlbumMeta]:
-    r = session.get(YES24_SEARCH, params={"domain": "BOOK", "query": query}, headers=BROWSER_HEADERS,
-                    timeout=15)
+    # Yes24 only serves search results to a browser session: without its cookie the search URL
+    # redirects to the home page. Visit the home page once to get the cookie, then search.
+    if not any("yes24" in (c.domain or "") for c in session.cookies):
+        session.get("https://www.yes24.com/", headers=BROWSER_HEADERS, timeout=15)
+    r = session.get(YES24_SEARCH, params={"domain": "BOOK", "query": query},
+                    headers={**BROWSER_HEADERS, "Referer": "https://www.yes24.com/"}, timeout=15)
     r.raise_for_status()
+    if "/Main/default.aspx" in r.url:
+        raise BlockedError("Yes24가 검색 요청을 첫 화면으로 돌려보냈습니다 (자동 요청 차단)")
     return parse_yes24(r.text, limit)
 
 
@@ -165,4 +176,105 @@ def google_books_search(session, query: str, limit: int = 20) -> list[AlbumMeta]
     return parse_google_books(r.json(), limit)
 
 
-SEARCHERS = {"Yes24": yes24_search, "Amazon": amazon_search, "Google Books": google_books_search}
+# ----------------------------------------------------------------------------- Wendybook (웬디북)
+WENDY_BASE = "https://www.wendybook.com"
+
+
+def _abs_url(u: str) -> str:
+    u = (u or "").strip()
+    if u.startswith("//"):
+        return "https:" + u
+    if u.startswith("/"):
+        return WENDY_BASE + u
+    return u
+
+
+def parse_wendybook_search(html: str, limit: int = 20) -> list[AlbumMeta]:
+    """Search result list: title, cover, product number, ISBN, binding. Author / publisher / date
+    are only on the detail page (see parse_wendybook_detail)."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for row in soup.select("div.goods-type-row"):
+        link = row.select_one("a.item-link[href*='/book/detail/']")
+        img = row.select_one(".goods-image-wrap img")
+        name = row.select_one(".name")
+        if not link or not (img or name):
+            continue
+        m = re.search(r"/book/detail/(\d+)", link.get("href", ""))
+        goods = m.group(1) if m else ""
+        title = (img.get("alt") if img else "") or ""
+        if not title and name:      # "[외국도서] Title (미국판)" → Title
+            title = re.sub(r"^\[[^\]]*\]\s*", "", _clean(name.get_text()))
+        isbn = ""
+        isbn_box = row.select_one(".isbn")
+        if isbn_box:
+            mi = re.search(r"ISBN\s*:\s*([0-9Xx-]+)", isbn_box.get_text())
+            isbn = mi.group(1) if mi else ""
+        opt = row.select_one(".option")
+        a = _book(_clean(title), "", "", "", _abs_url(img.get("src", "")) if img else "", "Wendybook",
+                  _abs_url(link.get("href", "")))
+        a.barcode = isbn
+        a._goods_no = goods
+        a._format = _clean(opt.get_text()) if opt else ""
+        out.append(a)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def parse_wendybook_detail(html: str) -> dict:
+    """Detail page → {'authors': [...], 'publisher', 'date', 'isbn', 'title', 'cover'}."""
+    soup = BeautifulSoup(html, "html.parser")
+    info = {"authors": [], "publisher": "", "date": "", "isbn": "", "title": "", "cover": ""}
+    for it in soup.select("div.item"):
+        t, d = it.select_one(".item-title"), it.select_one(".item-desc")
+        if not (t and d):
+            continue
+        key = _clean(t.get_text())
+        if key == "작가":
+            info["authors"] = [_clean(x.get_text()) for x in d.select("a")] or \
+                [x.strip(" •,") for x in _clean(d.get_text()).split(",") if x.strip(" •,")]
+        elif key == "출판사":
+            a = d.select_one("a")
+            info["publisher"] = _clean(a.get_text() if a else d.get_text()).strip(" •")
+        elif key in ("출간일", "발행일", "출판일"):
+            info["date"] = _clean(d.get_text())
+        elif key == "ISBN":
+            info["isbn"] = _clean(d.get_text())
+    og_t = soup.select_one('meta[property="og:title"]')
+    if og_t:
+        info["title"] = re.sub(r"\s*-\s*웬디북\s*$", "", og_t.get("content", "")).strip()
+    og_i = soup.select_one('meta[property="og:image"]')
+    if og_i:
+        info["cover"] = _abs_url(og_i.get("content", ""))
+    return info
+
+
+def wendybook_search(session, query: str, limit: int = 20, details: int = 8) -> list[AlbumMeta]:
+    r = session.get(f"{WENDY_BASE}/search/result", params={"term": query}, headers=BROWSER_HEADERS, timeout=15)
+    r.raise_for_status()
+    res = parse_wendybook_search(r.text, limit)
+
+    def fill(a):                     # author / publisher / date come from the detail page
+        try:
+            d = session.get(a._book_url, headers=BROWSER_HEADERS, timeout=15)
+            d.raise_for_status()
+            info = parse_wendybook_detail(d.text)
+        except Exception:  # noqa: BLE001
+            return
+        a.albumartist = ", ".join(info["authors"])
+        a.label = info["publisher"]
+        a.date = info["date"]
+        a.barcode = info["isbn"] or a.barcode
+        a.cover_url = info["cover"] or a.cover_url
+    import threading
+    threads = [threading.Thread(target=fill, args=(a,)) for a in res[:details]]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return res
+
+
+SEARCHERS = {"Yes24": yes24_search, "Wendybook": wendybook_search, "Amazon": amazon_search,
+             "Google Books": google_books_search}
