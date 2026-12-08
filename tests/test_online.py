@@ -18,23 +18,34 @@ def _online(url):
         pytest.skip(f"no network access to {url}")
 
 
+def _mb(fn, *a, **k):
+    """MusicBrainz throttles busy shared networks with 503 even after our retries: that is the
+    network's quota, not a rejected request (which would be 400) — skip instead of failing."""
+    try:
+        return fn(*a, **k)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 503:
+            pytest.skip("MusicBrainz rate-limits this network (503)")
+        raise
+
+
 def test_musicbrainz_disc_lookup_is_accepted():
     _online("https://musicbrainz.org")
     # disc from the MusicBrainz Disc ID documentation
     offs = [150, 15363, 32314, 46592, 63414, 80489]
     toc = Toc(1, 6, 95462 - 150, [TocTrack(i + 1, o - 150) for i, o in enumerate(offs)])
-    res = web.mb_lookup_disc(toc)            # must not raise (HTTP 400 = rejected request options)
+    res = _mb(web.mb_lookup_disc, toc)       # must not raise (HTTP 400 = rejected request options)
     assert isinstance(res, list)
     # a disc that certainly is not in the database: an empty list, not an error
     toc2 = Toc(1, 4, 75 * 70, [TocTrack(1, 0), TocTrack(2, 1500), TocTrack(3, 2625), TocTrack(4, 3900)])
-    assert web.mb_lookup_disc(toc2) == [] or isinstance(web.mb_lookup_disc(toc2), list)
+    assert isinstance(_mb(web.mb_lookup_disc, toc2), list)
 
 
 def test_musicbrainz_search_and_release_lookup():
     _online("https://musicbrainz.org")
-    res = web.mb_search("IU", "Palette", limit=5)
+    res = _mb(web.mb_search, "IU", "Palette", limit=5)
     assert res, "MusicBrainz search returned nothing"
-    full = web.complete(res[0])
+    full = _mb(web.complete, res[0])
     assert full.album and full.tracks and full.tracks[0].title
 
 

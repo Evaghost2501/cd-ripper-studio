@@ -142,12 +142,24 @@ def parse_amazon(html: str, limit: int = 20) -> list[AlbumMeta]:
 
 
 def amazon_search(session, query: str, limit: int = 20) -> list[AlbumMeta]:
-    r = session.get(AMAZON_SEARCH, params={"k": query, "i": "stripbooks"}, headers=BROWSER_HEADERS,
-                    timeout=15)
-    if r.status_code in (503, 429):
-        raise BlockedError("Amazon이 자동 검색을 막았습니다 (HTTP %d)" % r.status_code)
-    r.raise_for_status()
-    return parse_amazon(r.text, limit)
+    """Amazon answers automated requests unevenly: the same request gets a full result page one time
+    and a ~2 KB stub without results the next. A stub is retried a couple of times."""
+    import time
+    last_status = 200
+    for attempt in range(3):
+        r = session.get(AMAZON_SEARCH, params={"k": query, "i": "stripbooks"}, headers=BROWSER_HEADERS,
+                        timeout=15)
+        last_status = r.status_code
+        if r.status_code in (503, 429):
+            time.sleep(1.0 + attempt)
+            continue
+        r.raise_for_status()
+        res = parse_amazon(r.text, limit)
+        if res or 's-search-result' in r.text or len(r.text) > 100_000:
+            return res                      # real page (possibly with no matches)
+        time.sleep(0.8 + attempt)           # stub page → try again
+    raise BlockedError("Amazon이 자동 검색을 제한했습니다 (빈 페이지"
+                       + (f", HTTP {last_status}" if last_status != 200 else "") + ")")
 
 
 # ----------------------------------------------------------------------------- Google Books

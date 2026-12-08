@@ -226,3 +226,23 @@ def test_yes24_visits_home_first_for_the_cookie():
     books.yes24_search(S(), "x")
     books.yes24_search(S(), "y")
     assert calls == ["https://www.yes24.com/", books.YES24_SEARCH, books.YES24_SEARCH]
+
+
+def test_amazon_stub_page_is_retried_then_reported(monkeypatch):
+    import time
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    pages = []
+
+    class R:
+        status_code = 200
+        def __init__(self, text): self.text = text
+        def raise_for_status(self): pass
+
+    class S:
+        def get(self, url, **k):
+            return R(pages.pop(0))
+    pages[:] = ["<html>stub</html>", AMAZON_HTML]                # stub first, real page on the retry
+    assert [a.album for a in books.amazon_search(S(), "x")] == ["The Little Prince", "Audio Book Two"]
+    pages[:] = ["<html>stub</html>"] * 3
+    with pytest.raises(books.BlockedError):
+        books.amazon_search(S(), "x")

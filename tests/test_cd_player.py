@@ -125,3 +125,9 @@ def test_ripping_stops_playback(win, tmp_path):
         w.start_or_cancel()
         assert not w.player.playing                                # stopped before the drive is read
         w.rip_thread.wait(30000)
+        from PySide6.QtTest import QTest
+        for _ in range(100):                                       # let the "리핑 완료" box be handled
+            QApplication.processEvents()                           # while pop-ups are still patched
+            if w.rip_btn.text() == "리핑 시작" and w.rip_btn.isEnabled():
+                break
+            QTest.qWait(20)
