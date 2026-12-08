@@ -24,7 +24,7 @@
 
 ### 방법 B — GitHub에서 자동 빌드
 이 폴더를 GitHub 저장소로 올리면 `.github/workflows/build-windows.yml`이 Windows에서 exe를 빌드해
-Actions → Artifacts에 올려줍니다. `v1.0.0` 같은 태그를 푸시하면 Release에도 첨부됩니다.
+Actions → Artifacts에 올려줍니다. `v1.0.0` 같은 태그를 푸시하면 Release에도 첨부됩니다. 빌드할 때마다 번호가 하나씩 올라가며(`1.0.8`, `1.0.9` …), exe 파일 이름(`CDRipperStudio_v1.0.8.exe`)과 프로그램 창 제목에 표시됩니다.
 
 ### 선택 구성요소
 - **AAC / ALAC 출력**: [ffmpeg.exe](https://www.gyan.dev/ffmpeg/builds/)를 exe와 같은 폴더에 두거나 설정에서 경로 지정

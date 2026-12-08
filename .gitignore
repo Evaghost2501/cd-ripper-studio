@@ -6,3 +6,4 @@ dist/
 ffmpeg.exe
 .pytest_cache/
 *.zip
+cdripper/_build.py

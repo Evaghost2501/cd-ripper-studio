@@ -18,6 +18,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller pytest pytest-timeout
+      - name: Set version (1.0.<build number>, one higher on every build)
+        id: ver
+        shell: bash
+        run: |
+          echo "BUILD = ${{ github.run_number }}" > cdripper/_build.py
+          echo "version=$(python -c 'import cdripper; print(cdripper.__version__)')" >> "$GITHUB_OUTPUT"
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
@@ -29,13 +35,16 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest -q -rs --timeout=120 tests/test_online.py
       - name: Build exe
-        run: pyinstaller --noconfirm --clean CDRipperStudio.spec
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --clean CDRipperStudio.spec
+          mv dist/CDRipperStudio.exe "dist/CDRipperStudio_v${{ steps.ver.outputs.version }}.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: CDRipperStudio-windows
-          path: dist/CDRipperStudio.exe
+          name: CDRipperStudio_v${{ steps.ver.outputs.version }}
+          path: dist/CDRipperStudio_v${{ steps.ver.outputs.version }}.exe
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/CDRipperStudio.exe
+          files: dist/CDRipperStudio_v${{ steps.ver.outputs.version }}.exe
