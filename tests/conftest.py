@@ -32,3 +32,43 @@ def _no_network_outside_online_tests(request, monkeypatch):
     def blocked(self, method, url, *a, **k):
         raise requests.ConnectionError(f"network disabled in tests: {url}")
     monkeypatch.setattr(requests.Session, "request", blocked)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Destroy leftover windows while the QApplication still exists. Otherwise Python's final garbage
+    collection deletes Qt widgets after the application object and the interpreter crashes on exit
+    (segfault on Linux, exit code 1 on Windows) even though every test passed."""
+    import gc
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+    app = QApplication.instance()
+    if app is None:
+        return
+    for w in app.topLevelWidgets():
+        try:
+            player = getattr(w, "player", None)
+            if player is not None:
+                player.stop()
+            w.close()
+            w.deleteLater()
+        except RuntimeError:
+            pass
+    for _ in range(3):
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+        gc.collect()
+    session.config._cdripper_exitstatus = int(exitstatus)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config):
+    """Everything is reported by now. Leave without running the interpreter's teardown, where PySide /
+    QtWebEngine / QtMultimedia objects are destroyed in an undefined order and can crash the process."""
+    import os
+    import sys
+    status = getattr(config, "_cdripper_exitstatus", None)
+    if status is None:
+        return
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(status)

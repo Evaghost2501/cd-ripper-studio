@@ -63,7 +63,30 @@ def main():
         app.setWindowIcon(QIcon(icon))
     w = MainWindow()
     w.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    _shutdown(app, w, code)
+
+
+def _shutdown(app, window, code: int):
+    """Leave cleanly. Settings are already saved by the window's closeEvent. The window (with its
+    embedded browser and audio player) is destroyed while the QApplication still exists, then the
+    process ends without the interpreter's teardown: there PySide / QtWebEngine / QtMultimedia
+    objects would be destroyed in an undefined order, which can crash on exit."""
+    try:
+        window.player.stop()
+        window.close()
+        window.deleteLater()
+        from PySide6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+    except Exception:  # noqa: BLE001
+        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    os._exit(int(code))
 
 
 if __name__ == "__main__":
