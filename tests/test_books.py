@@ -96,6 +96,7 @@ def test_book_result_applies_album_fields_and_audiobook(tmp_path, monkeypatch):
     monkeypatch.setenv("CDRIPPER_FAKE", "1")
     from cdripper.gui import main_window as mw
     monkeypatch.setattr(mw.MainWindow, "lookup_disc", lambda self, manual=False: None)
+    monkeypatch.setattr(mw.MainWindow, "load_disc", lambda self: None)
     w = mw.MainWindow()
     d = w.drive()
     w._disc_loaded((d.read_toc(), d.read_cdtext()))
@@ -113,6 +114,7 @@ def test_label_preset_button(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QPushButton
     from cdripper.gui import main_window as mw
     monkeypatch.setattr(mw.MainWindow, "lookup_disc", lambda self, manual=False: None)
+    monkeypatch.setattr(mw.MainWindow, "load_disc", lambda self: None)
     w = mw.MainWindow()
     btn = next(b for b in w._rip_page.findChildren(QPushButton) if b.text() == "JYbooks")
     btn.click()
